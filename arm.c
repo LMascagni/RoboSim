@@ -1,4 +1,5 @@
 #include "arm.h"
+#include "render3d.h" /* for vec3 type and consistent FK helpers */
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -121,12 +122,122 @@ void update_arm_state(roboticArm* arm) {
 // Calcola la posa dell'end effector (semplificata)
 pose compute_end_effector_pose(const roboticArm* arm) {
     pose end = arm->base_pose;
+    if (!arm) return end;
+
+    /* Use same local-frame FK as renderer: maintain right, up, forward axes
+       and apply yaw (around up), pitch (around right), roll (around forward)
+       per-segment. This makes a parent's roll affect child segments. */
+    vec3 forward = { 0.0f, 0.0f, 1.0f };
+    vec3 right = { 1.0f, 0.0f, 0.0f };
+    vec3 up = { 0.0f, 1.0f, 0.0f };
 
     for (int i = 0; i < arm->num_segments; i++) {
         const armSegment* s = &arm->segments[i];
-        // Cinematica 2D semplificata
-        end.pos.x += s->length * cosf(s->orient.yaw * M_PI / 180.0f);
-        end.pos.y += s->length * sinf(s->orient.yaw * M_PI / 180.0f);
+        /* convert to radians */
+        float pitch_r = s->orient.pitch * (M_PI / 180.0f);
+        float yaw_r   = s->orient.yaw   * (M_PI / 180.0f);
+        float roll_r  = s->orient.roll  * (M_PI / 180.0f);
+
+        /* apply yaw about up */
+        if (fabsf(yaw_r) > 1e-6f) {
+            /* rotate forward and right about up */
+            /* Rodrigues formula inline to avoid extra header dependence */
+            /* forward = rotate_around_axis(forward, up, yaw_r); */
+            float ax = up.x, ay = up.y, az = up.z;
+            float alen = sqrtf(ax*ax + ay*ay + az*az);
+            if (alen > 1e-8f) {
+                ax /= alen; ay /= alen; az /= alen;
+                float c = cosf(yaw_r); float s2 = sinf(yaw_r);
+                /* rotate forward */
+                float v0x = forward.x, v0y = forward.y, v0z = forward.z;
+                float crossx = ay * v0z - az * v0y;
+                float crossy = az * v0x - ax * v0z;
+                float crossz = ax * v0y - ay * v0x;
+                float dot = ax * v0x + ay * v0y + az * v0z;
+                forward.x = v0x * c + crossx * s2 + ax * dot * (1.0f - c);
+                forward.y = v0y * c + crossy * s2 + ay * dot * (1.0f - c);
+                forward.z = v0z * c + crossz * s2 + az * dot * (1.0f - c);
+
+                /* rotate right */
+                v0x = right.x; v0y = right.y; v0z = right.z;
+                crossx = ay * v0z - az * v0y;
+                crossy = az * v0x - ax * v0z;
+                crossz = ax * v0y - ay * v0x;
+                dot = ax * v0x + ay * v0y + az * v0z;
+                right.x = v0x * c + crossx * s2 + ax * dot * (1.0f - c);
+                right.y = v0y * c + crossy * s2 + ay * dot * (1.0f - c);
+                right.z = v0z * c + crossz * s2 + az * dot * (1.0f - c);
+            }
+        }
+
+        /* apply pitch about right */
+        if (fabsf(pitch_r) > 1e-6f) {
+            float ax = right.x, ay = right.y, az = right.z;
+            float alen = sqrtf(ax*ax + ay*ay + az*az);
+            if (alen > 1e-8f) {
+                ax /= alen; ay /= alen; az /= alen;
+                float c = cosf(pitch_r); float s2 = sinf(pitch_r);
+                /* rotate forward */
+                float v0x = forward.x, v0y = forward.y, v0z = forward.z;
+                float crossx = ay * v0z - az * v0y;
+                float crossy = az * v0x - ax * v0z;
+                float crossz = ax * v0y - ay * v0x;
+                float dot = ax * v0x + ay * v0y + az * v0z;
+                forward.x = v0x * c + crossx * s2 + ax * dot * (1.0f - c);
+                forward.y = v0y * c + crossy * s2 + ay * dot * (1.0f - c);
+                forward.z = v0z * c + crossz * s2 + az * dot * (1.0f - c);
+
+                /* rotate up */
+                v0x = up.x; v0y = up.y; v0z = up.z;
+                crossx = ay * v0z - az * v0y;
+                crossy = az * v0x - ax * v0z;
+                crossz = ax * v0y - ay * v0x;
+                dot = ax * v0x + ay * v0y + az * v0z;
+                up.x = v0x * c + crossx * s2 + ax * dot * (1.0f - c);
+                up.y = v0y * c + crossy * s2 + ay * dot * (1.0f - c);
+                up.z = v0z * c + crossz * s2 + az * dot * (1.0f - c);
+            }
+        }
+
+        /* apply roll about forward */
+        if (fabsf(roll_r) > 1e-6f) {
+            float ax = forward.x, ay = forward.y, az = forward.z;
+            float alen = sqrtf(ax*ax + ay*ay + az*az);
+            if (alen > 1e-8f) {
+                ax /= alen; ay /= alen; az /= alen;
+                float c = cosf(roll_r); float s2 = sinf(roll_r);
+                /* rotate right */
+                float v0x = right.x, v0y = right.y, v0z = right.z;
+                float crossx = ay * v0z - az * v0y;
+                float crossy = az * v0x - ax * v0z;
+                float crossz = ax * v0y - ay * v0x;
+                float dot = ax * v0x + ay * v0y + az * v0z;
+                right.x = v0x * c + crossx * s2 + ax * dot * (1.0f - c);
+                right.y = v0y * c + crossy * s2 + ay * dot * (1.0f - c);
+                right.z = v0z * c + crossz * s2 + az * dot * (1.0f - c);
+
+                /* rotate up */
+                v0x = up.x; v0y = up.y; v0z = up.z;
+                crossx = ay * v0z - az * v0y;
+                crossy = az * v0x - ax * v0z;
+                crossz = ax * v0y - ay * v0x;
+                dot = ax * v0x + ay * v0y + az * v0z;
+                up.x = v0x * c + crossx * s2 + ax * dot * (1.0f - c);
+                up.y = v0y * c + crossy * s2 + ay * dot * (1.0f - c);
+                up.z = v0z * c + crossz * s2 + az * dot * (1.0f - c);
+            }
+        }
+
+        /* normalize forward and advance */
+        float flen = sqrtf(forward.x*forward.x + forward.y*forward.y + forward.z*forward.z);
+        vec3 dir = forward;
+        if (flen > 1e-8f) { dir.x /= flen; dir.y /= flen; dir.z /= flen; }
+
+        end.pos.x += s->length * dir.x;
+        end.pos.y += s->length * dir.y;
+        end.pos.z += s->length * dir.z;
+
+        /* keep accumulating reported Euler angles for compatibility */
         end.orient.yaw += s->orient.yaw;
         end.orient.pitch += s->orient.pitch;
         end.orient.roll += s->orient.roll;
